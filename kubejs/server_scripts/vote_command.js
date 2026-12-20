@@ -1,8 +1,9 @@
 // KubeVote - voting rewards
 // Target: Minecraft 1.20.1 / Forge / KubeJS 2001.6.x
 //
-// Ported from the ATM10 script. Rewards are KubeShop coins, same as ATM10; the
-// only item-level difference is 1.20.1 NBT instead of 1.21 data components.
+// Ported from the ATM10 script. Since the 5.11 wipe (2026-12-20) rewards are paid
+// straight into the player's Wallet balance (the server's money is the pack's own
+// apocalypsenow:money item, 1 money = $1); before that they were gold-nugget coins.
 //
 // Integrates with the votifier service via /kubevote process and claimqueue.
 // Wrapped in an IIFE: all server_scripts/*.js share one global scope.
@@ -179,9 +180,9 @@ const VOTING_SITES = [
   }
 ]
 
-// Reward configuration - Physical coins (gold_nugget with custom_model_data)
-// Base reward is 1x $100 coin, streak multipliers add more coins
-// Remainder is given as $10 coins
+// Reward configuration - credited to the Wallet balance
+// Base reward is $100, streak multipliers scale it; amounts are rounded to $10
+// (the coins100/coins10 split below is only how the amount is computed).
 const STREAK_BONUSES = [
   { days: 3, multiplier: 1.5, name: "3-day streak" },    // 1x $100 + 5x $10 = $150
   { days: 7, multiplier: 2.0, name: "Weekly streak" },   // 2x $100 = $200
@@ -521,14 +522,40 @@ function calculateCoinReward(multiplier) {
   }
 }
 
-function giveCoinsToPlayer(player, coins100, coins10) {
-  if (coins100 > 0) {
-    let item100 = createCoinItem(COIN_100, coins100)
-    player.give(item100)
+// Wallet's public API; null when the mod is missing (then rewards fall back to items).
+let VoteWalletApi = null
+try {
+  VoteWalletApi = Java.loadClass('net.vulpinegames.wallet.api.WalletApi')
+} catch (e) {
+  console.error('[KubeVote] Wallet API not found, rewards fall back to money items: ' + e)
+}
+
+// Credit the reward to the player's wallet. If the economy is offline the
+// player gets the same value as money items instead, so a vote is never lost.
+function giveCoinsToPlayer(player, coins100, coins10, note) {
+  let value = (coins100 * 100) + (coins10 * 10)
+  if (value <= 0) return
+  let uuid = String(player.getStringUuid())
+  let credited = false
+  try {
+    if (VoteWalletApi && VoteWalletApi.isAvailable() && VoteWalletApi.addBalance(uuid, value)) {
+      VoteWalletApi.addHistory(uuid, 'vote', value, null, note || 'Vote reward')
+      credited = true
+    }
+  } catch (e) {
+    console.error('[KubeVote] Wallet credit failed for ' + player.getName().getString() + ': ' + e)
   }
-  if (coins10 > 0) {
-    let item10 = createCoinItem(COIN_10, coins10)
-    player.give(item10)
+  if (!credited) {
+    let blocks = Math.floor(value / 9)
+    let loose = value % 9
+    while (blocks > 0) {
+      let n = Math.min(blocks, 64)
+      player.give(Item.of('apocalypsenow:money_block', n))
+      blocks -= n
+    }
+    if (loose > 0) player.give(Item.of('apocalypsenow:money', loose))
+    player.tell(Component.yellow('  Wallet is offline - you got your reward as money items instead.'))
+    console.warn('[KubeVote] Wallet offline, gave $' + value + ' as money items to ' + player.getName().getString())
   }
   // Play reward sound
   playRewardSound(player)
@@ -544,14 +571,7 @@ function playRewardSound(player) {
 }
 
 function formatCoinReward(coins100, coins10) {
-  let parts = []
-  if (coins100 > 0) {
-    parts.push(coins100 + "x $100")
-  }
-  if (coins10 > 0) {
-    parts.push(coins10 + "x $10")
-  }
-  return parts.join(" + ")
+  return "$" + ((coins100 * 100) + (coins10 * 10)) + " to wallet"
 }
 
 // ============================================================================
@@ -614,8 +634,8 @@ function processVote(server, username, serviceId) {
   savePlayerVoteData(server, uuid)
   saveLeaderboard(server)
 
-  // Give reward - physical coins
-  giveCoinsToPlayer(player, coinReward.coins100, coinReward.coins10)
+  // Give reward - into the wallet
+  giveCoinsToPlayer(player, coinReward.coins100, coinReward.coins10, 'Vote reward: ' + site.name)
 
   // Notify player
   player.tell(Component.gold("★ ").append(Component.yellow("Vote Reward")).append(Component.gold(" ★")))
@@ -625,24 +645,10 @@ function processVote(server, username, serviceId) {
       .append(Component.gray("!"))
   )
 
-  // Reward breakdown
-  let rewardMsg = Component.gray("  You received: ")
-  if (coinReward.coins100 > 0) {
-    rewardMsg.append(Component.blue(coinReward.coins100 + "x "))
-      .append(Component.gold("$100 Coin"))
-  }
-  if (coinReward.coins100 > 0 && coinReward.coins10 > 0) {
-    rewardMsg.append(Component.gray(" + "))
-  }
-  if (coinReward.coins10 > 0) {
-    rewardMsg.append(Component.green(coinReward.coins10 + "x "))
-      .append(Component.darkGreen("$10 Coin"))
-  }
-  player.tell(rewardMsg)
-
   player.tell(
-    Component.gray("  Total: ")
+    Component.gray("  Added to your wallet: ")
       .append(Component.green("$" + coinReward.totalValue))
+      .append(Component.gray(" (/wallet)"))
   )
 
   // Streak info
@@ -765,19 +771,8 @@ ServerEvents.commandRegistry(event => {
 
         // Your next reward
         let rewardLine = Component.gray("Next reward: ")
-        if (coinReward.coins100 > 0) {
-          rewardLine.append(Component.blue(coinReward.coins100 + "x "))
-            .append(Component.gold("$100"))
-        }
-        if (coinReward.coins100 > 0 && coinReward.coins10 > 0) {
-          rewardLine.append(Component.gray(" + "))
-        }
-        if (coinReward.coins10 > 0) {
-          rewardLine.append(Component.green(coinReward.coins10 + "x "))
-            .append(Component.darkGreen("$10"))
-        }
-        rewardLine.append(Component.gray(" = "))
           .append(Component.green("$" + coinReward.totalValue))
+          .append(Component.gray(" to your wallet"))
         src.sendSystemMessage(rewardLine)
 
         return 1
@@ -968,8 +963,8 @@ ServerEvents.commandRegistry(event => {
                     totalCoins10 += coinReward.coins10
                   }
 
-                  // Give the coins
-                  giveCoinsToPlayer(player, totalCoins100, totalCoins10)
+                  // Into the wallet
+                  giveCoinsToPlayer(player, totalCoins100, totalCoins10, 'Vote rewards claimed: ' + count)
 
                   // Notify player
                   let totalValue = (totalCoins100 * 100) + (totalCoins10 * 10)
@@ -980,22 +975,10 @@ ServerEvents.commandRegistry(event => {
                       .append(Component.gray(" pending vote reward" + (count !== 1 ? "s" : "") + "!"))
                   )
 
-                  let rewardMsg = Component.gray("  You received: ")
-                  if (totalCoins100 > 0) {
-                    rewardMsg.append(Component.blue(totalCoins100 + "x "))
-                      .append(Component.gold("$100 Coin"))
-                  }
-                  if (totalCoins100 > 0 && totalCoins10 > 0) {
-                    rewardMsg.append(Component.gray(" + "))
-                  }
-                  if (totalCoins10 > 0) {
-                    rewardMsg.append(Component.green(totalCoins10 + "x "))
-                      .append(Component.darkGreen("$10 Coin"))
-                  }
-                  player.tell(rewardMsg)
                   player.tell(
-                    Component.gray("  Total: ")
+                    Component.gray("  Added to your wallet: ")
                       .append(Component.green("$" + totalValue))
+                      .append(Component.gray(" (/wallet)"))
                   )
 
                   // Show streak info if multiplier is active
