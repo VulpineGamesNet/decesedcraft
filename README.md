@@ -1,10 +1,10 @@
 # DeceasedCraft Server Scripts
 
 Custom KubeJS scripts for the Vulpine **DeceasedCraft — Urban Zombie Apocalypse**
-server (Beta 5.10.x).
+server (Beta 5.11.x, wiped 2026-12-20).
 
 - Minecraft 1.20.1
-- Forge 47.4.0
+- Forge 47.4.10
 - KubeJS `2001.6.x`
 
 The ATM10 equivalent lives in [atm10](https://github.com/VulpineGamesNet/atm10).
@@ -27,8 +27,8 @@ they must stay outside the active `kubejs/server_scripts/` directory.
 |---|---|
 | `/wallet` | Your balance and the command list |
 | `/wallet pay <player> <amount>` | Send money |
-| `/wallet withdraw <amount> [denom]` | Take coins out of the wallet |
-| `/wallet deposit [amount]` | Put coins back in |
+| `/wallet withdraw <amount> [denom]` | Take money out of the wallet (denom 9 = money blocks, 1 = loose money) |
+| `/wallet deposit [amount]` | Put money and money blocks from your inventory in |
 | `/wallet history` | Your last transactions |
 | `/wallet shop help` | How to build a chest shop |
 | `/wallet ah` | Open the player auction house |
@@ -71,9 +71,25 @@ on 2026-10-12. The mod reads `config/wallet.json`; set `backend` to `mysql`,
 shop matching. Keep the panel credentials only in that server-side config.
 The original `s6_kubeshop` database remains untouched for rollback.
 
-Coins are gold nuggets carrying `CustomModelData` 719001 / 719010 / 719100 /
-719999 / 710000 for $1 / $10 / $100 / $1,000 / $10,000. Right-click deposits one,
-crouch right-click deposits the stack.
+Since the 5.11.22 wipe the currency is the pack's own money: `apocalypsenow:money`
+= $1 and `apocalypsenow:money_block` = $9, the same items the pack's NPC shops take.
+This needs the DeceasedCraft build of Wallet (branch `deceasedcraft` of the Wallet
+repo, `0.2.0-dc.N`), configured in `config/wallet.json`:
+
+```json
+"coins": [
+  {"item": "apocalypsenow:money_block", "value": 9, "name": "Money Block"},
+  {"item": "apocalypsenow:money", "value": 1, "name": "Money"}
+],
+"coinRightClickDeposit": false,
+"coinLoot": {"enabled": false, ...}
+```
+
+Deposits are command-only (`/wallet deposit`), so money in hand for the NPC shops
+is never swallowed by a right-click. Wallet's own coin loot is off: the pack's loot
+tables drop money (about 105-145 money per player-hour of normal play, from the
+5.11.22 loot tables and the old server's kill and chest rates). The gold-nugget
+coins and the coin resource pack are retired.
 
 ### Shops
 
@@ -125,8 +141,8 @@ message links `/wallet` and `/wallet ah` every four hours.
 
 ### Rewards
 
-Wallet coins, the same physical coin IDs as before. The base reward is $100, scaled by voting
-streak, paid as $100 and $10 coins:
+Credited straight to the player's Wallet balance (history type `vote`). The base reward is
+$100, scaled by voting streak:
 
 | Streak | Multiplier | Reward |
 |---|---|---|
@@ -136,8 +152,8 @@ streak, paid as $100 and $10 coins:
 | 14 days | 2.5 | $250 |
 | 30 days | 3.0 | $300 |
 
-The vote script still creates gold nuggets with CustomModelData `719100` and
-`719010`, which Wallet accepts as $100 and $10 coins.
+The script calls `net.vulpinegames.wallet.api.WalletApi`. If the economy is offline
+it hands out the same value as money blocks and money instead, so a vote is never lost.
 
 ## Install
 
